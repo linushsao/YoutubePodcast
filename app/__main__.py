@@ -1,0 +1,6 @@
+"""Youtubepodcast 套件執行入口（python -m app）"""
+
+from .main import main
+
+if __name__ == "__main__":
+    main()
