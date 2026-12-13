@@ -28,6 +28,7 @@ if [[ $# -lt 1 ]]; then
     exit 1
 fi
 
+forge_start_log "$(forge_project_log_dir "$APP_DIR")" remote-deploy "$@"
 REMOTE="$1"; shift
 
 INSTALL_BASE=""
@@ -70,6 +71,9 @@ rsync -az --delete \
     --exclude='tests/' \
     --exclude='venv/' \
     --exclude='.venv/' \
+    --exclude='dist/' \
+    --exclude='build/' \
+    --exclude='/logs/' \
     ${SSH_OPTS:+-e "ssh $SSH_OPTS"} \
     "$APP_DIR/" "$REMOTE:$REMOTE_TMP/"
 info "rsync 完成 → $REMOTE:$REMOTE_TMP"

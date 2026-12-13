@@ -19,6 +19,7 @@ source "$(dirname "$0")/_forge_lib.sh"
 forge_parse_path_args "$@"
 [[ " ${_FORGE_REMAINING_ARGS[*]:-} " == *" --desktop "* ]] && INSTALL_DESKTOP=true
 forge_set_paths
+forge_start_log "$LIB_DIR/logs" install "$@"
 
 # ── 顯示安裝資訊 ─────────────────────────────────────────────────────────────
 echo ""
@@ -29,11 +30,11 @@ info "啟動腳本：$BIN_DIR"
 echo ""
 
 # ── Python 版本檢查 ──────────────────────────────────────────────────────────
-step "1/5  Python 版本檢查"
+step "1/6  Python 版本檢查"
 forge_check_python "$PYTHON_MIN"
 
 # ── 建立虛擬環境 ─────────────────────────────────────────────────────────────
-step "2/5  建立虛擬環境"
+step "2/6  建立虛擬環境"
 mkdir -p "$LIB_DIR" "$SRC_DIR"
 if [[ ! -d "$VENV_DIR/bin" ]]; then
     $PYTHON -m venv "$VENV_DIR"
@@ -41,84 +42,23 @@ if [[ ! -d "$VENV_DIR/bin" ]]; then
 else
     info "虛擬環境已存在：$VENV_DIR"
 fi
-"$VENV_DIR/bin/pip" install --quiet --upgrade pip
+forge_pip "$VENV_DIR/bin/pip" install --upgrade pip
 
 # ── rsync 複製原始碼 ─────────────────────────────────────────────────────────
-step "3/5  同步原始碼"
+step "3/6  同步原始碼"
 forge_rsync_src
 
 # ── pkg/ 拓撲排序安裝 ────────────────────────────────────────────────────────
-step "4/5  安裝 pkg/ 套件"
+step "4/6  安裝 pkg/ 套件"
 forge_install_pkgs
 
-# ── app/ 子目錄：產生啟動腳本 ───────────────────────────────────────────────
-step "5/5  產生啟動腳本"
-LAUNCHERS=()   # 收集所有產生的啟動腳本名稱
-if [[ -d "$SRC_DIR/app" ]]; then
-    mkdir -p "$BIN_DIR"
+# ── conf/ data/：不覆蓋複製 ─────────────────────────────────────────────────
+step "5/6  安裝 conf/ data/"
+forge_install_conf_data
 
-    if [[ -f "$SRC_DIR/app/main.py" ]]; then
-        # ── 模式 A：扁平單入口，啟動腳本名 = $APP ────────────────────────────
-        # 若根目錄有 pyproject.toml，安裝其依賴（如 PySide6）
-        if [[ -f "$APP_DIR/pyproject.toml" ]]; then
-            info "安裝依賴（$APP_DIR/pyproject.toml）"
-            "$VENV_DIR/bin/pip" install --quiet --upgrade setuptools
-            "$VENV_DIR/bin/pip" install --quiet -e "$APP_DIR"
-        fi
-        # 有 app/__init__.py → package 風格，用 python -m app
-        # 無 app/__init__.py → standalone 風格，直接執行 app/main.py
-        if [[ -f "$SRC_DIR/app/__init__.py" ]]; then
-            cat > "$BIN_DIR/$APP" <<SCRIPT
-#!/usr/bin/env bash
-cd "$SRC_DIR"
-exec "$VENV_DIR/bin/python" -m app "\$@"
-SCRIPT
-        else
-            cat > "$BIN_DIR/$APP" <<SCRIPT
-#!/usr/bin/env bash
-cd "$SRC_DIR/app"
-exec "$VENV_DIR/bin/python" "$SRC_DIR/app/main.py" "\$@"
-SCRIPT
-        fi
-        chmod +x "$BIN_DIR/$APP"
-        info "啟動腳本：$BIN_DIR/$APP"
-        LAUNCHERS+=("$APP")
-    else
-        # ── 模式 B：多元件子目錄，掃描 app/*/ ────────────────────────────────
-        for subdir in "$SRC_DIR/app"/*/; do
-            [[ -d "$subdir" ]] || continue
-            component=$(basename "$subdir")
-
-            # 純模組目錄（無 main.py 也無 pyproject.toml）→ 跳過
-            if [[ ! -f "$subdir/main.py" && ! -f "$subdir/pyproject.toml" ]]; then
-                continue
-            fi
-
-            if [[ -f "$subdir/pyproject.toml" ]]; then
-                info "安裝 app/$component（GUI client）"
-                "$VENV_DIR/bin/pip" install --quiet -e "$subdir"
-            fi
-            # 有 __init__.py → package 風格，用 python -m app.<component>
-            # 無 __init__.py → standalone 風格，直接執行 main.py
-            if [[ -f "$subdir/__init__.py" ]]; then
-                cat > "$BIN_DIR/$component" <<SCRIPT
-#!/usr/bin/env bash
-cd "$SRC_DIR"
-exec "$VENV_DIR/bin/python" -m app.$component "\$@"
-SCRIPT
-            else
-                cat > "$BIN_DIR/$component" <<SCRIPT
-#!/usr/bin/env bash
-cd "$SRC_DIR/app/$component"
-exec "$VENV_DIR/bin/python" "$SRC_DIR/app/$component/main.py" "\$@"
-SCRIPT
-            fi
-            chmod +x "$BIN_DIR/$component"
-            info "啟動腳本：$BIN_DIR/$component"
-            LAUNCHERS+=("$component")
-        done
-    fi
-fi
+# ── app/：安裝依賴並產生啟動腳本（模式 A／B 由 forge_make_launchers 判斷）──
+step "6/6  產生啟動腳本"
+forge_make_launchers
 
 # ── 提示 PATH ────────────────────────────────────────────────────────────────
 if [[ ":$PATH:" != *":$BIN_DIR:"* ]]; then
@@ -126,34 +66,21 @@ if [[ ":$PATH:" != *":$BIN_DIR:"* ]]; then
     warn "  echo 'export PATH=\"$BIN_DIR:\$PATH\"' >> ~/.bashrc"
 fi
 
-# ── 儲存路徑設定檔 ───────────────────────────────────────────────────────────
-forge_save_config
-
 # ── 建立 XDG .desktop 捷徑（僅 --desktop 旗標時啟用）────────────────────────
+# 已建立的捷徑記錄於安裝標記 DESKTOP（未加 --desktop 時沿用舊記錄）
 if $INSTALL_DESKTOP && [[ ${#LAUNCHERS[@]} -gt 0 ]]; then
-    step "6/6  建立桌面功能表捷徑"
-    DESKTOP_DIR="$HOME/.local/share/applications"
-    mkdir -p "$DESKTOP_DIR"
+    step "附加  建立桌面功能表捷徑"
+    _desktop_made=()
     for launcher in "${LAUNCHERS[@]}"; do
-        ICON_PATH="$SRC_DIR/app/icons/$launcher.png"
-        [[ -f "$ICON_PATH" ]] || ICON_PATH="$SRC_DIR/app/icons/$APP.png"
-        [[ -f "$ICON_PATH" ]] || ICON_PATH="utilities-terminal"
-        DESKTOP_FILE="$DESKTOP_DIR/$launcher.desktop"
-        cat > "$DESKTOP_FILE" <<DESKTOP
-[Desktop Entry]
-Type=Application
-Name=$launcher
-Exec=$BIN_DIR/$launcher
-Icon=$ICON_PATH
-Terminal=false
-Categories=Utility;
-StartupNotify=true
-DESKTOP
-        chmod 644 "$DESKTOP_FILE"
-        info ".desktop 捷徑：$DESKTOP_FILE"
+        if forge_write_desktop "$launcher"; then _desktop_made+=("$launcher"); fi
     done
-    update-desktop-database "$DESKTOP_DIR" 2>/dev/null || true
+    FORGE_DESKTOP="${_desktop_made[*]:-}"
+    update-desktop-database "$HOME/.local/share/applications" 2>/dev/null || true
 fi
+
+# ── 儲存路徑設定檔與安裝標記（含啟動腳本與捷徑清單）─────────────────────────
+forge_save_config
+forge_write_install_marker
 
 # ── 安裝完成，提示啟動方式 ───────────────────────────────────────────────────
 echo ""

@@ -28,16 +28,18 @@ source "$(dirname "$0")/_forge_lib.sh"
 
 # ── 解析引數 ─────────────────────────────────────────────────────────────────
 if [[ $# -lt 1 ]]; then
-    echo "用法：bash scripts/remote_update.sh <user@host> [--install-base <dir>] [--bin-dir <dir>] [--remote-tmp <dir>] [--ssh-opts \"<opts>\"]"
+    echo "用法：bash scripts/remote_update.sh <user@host> [--install-base <dir>] [--bin-dir <dir>] [--remote-tmp <dir>] [--ssh-opts \"<opts>\"] [--yes]"
     exit 1
 fi
 
+forge_start_log "$(forge_project_log_dir "$APP_DIR")" remote-update "$@"
 REMOTE="$1"; shift
 
 INSTALL_BASE=""
 BIN_DIR=""
 REMOTE_TMP="/tmp/${APP}-update-$$"
 SSH_OPTS=""
+ASSUME_YES=0
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -45,6 +47,7 @@ while [[ $# -gt 0 ]]; do
         --bin-dir)      BIN_DIR="$2";      shift 2 ;;
         --remote-tmp)   REMOTE_TMP="$2";   shift 2 ;;
         --ssh-opts)     SSH_OPTS="$2";     shift 2 ;;
+        --yes)          ASSUME_YES=1;      shift ;;
         *) echo "[WARN]  未知引數：$1，略過"; shift ;;
     esac
 done
@@ -53,6 +56,7 @@ done
 UPDATE_ARGS=""
 [[ -n "$INSTALL_BASE" ]] && UPDATE_ARGS+=" --install-base $INSTALL_BASE"
 [[ -n "$BIN_DIR"      ]] && UPDATE_ARGS+=" --bin-dir $BIN_DIR"
+[[ "$ASSUME_YES" == 1 ]] && UPDATE_ARGS+=" --yes"
 
 # ── 顯示更新資訊 ─────────────────────────────────────────────────────────────
 echo ""
@@ -74,6 +78,9 @@ rsync -az --delete \
     --exclude='tests/' \
     --exclude='venv/' \
     --exclude='.venv/' \
+    --exclude='dist/' \
+    --exclude='build/' \
+    --exclude='/logs/' \
     ${SSH_OPTS:+-e "ssh $SSH_OPTS"} \
     "$APP_DIR/" "$REMOTE:$REMOTE_TMP/"
 info "rsync 完成 → $REMOTE:$REMOTE_TMP"
@@ -81,13 +88,15 @@ info "rsync 完成 → $REMOTE:$REMOTE_TMP"
 # ── 步驟 2：遠端執行 update-app.sh ──────────────────────────────────────────
 step "2/3  遠端執行更新腳本"
 # shellcheck disable=SC2086
-ssh $SSH_OPTS "$REMOTE" "bash $REMOTE_TMP/scripts/update-app.sh$UPDATE_ARGS"
+update_rc=0
+ssh $SSH_OPTS "$REMOTE" "bash $REMOTE_TMP/scripts/update-app.sh$UPDATE_ARGS" || update_rc=$?
 
 # ── 步驟 3：清理遠端暫存 ─────────────────────────────────────────────────────
 step "3/3  清理遠端暫存目錄"
 # shellcheck disable=SC2086
 ssh $SSH_OPTS "$REMOTE" "rm -rf $REMOTE_TMP"
 info "暫存目錄已清除：$REMOTE_TMP"
+(( update_rc == 0 )) || error "遠端更新失敗（exit $update_rc）。若因刪除確認而中止，確認上方清單後加 --yes 重跑"
 
 echo ""
 info "✓ 遠端更新完成  →  $REMOTE"

@@ -28,6 +28,7 @@ if [[ $# -lt 1 ]]; then
     exit 1
 fi
 
+forge_start_log "$(forge_project_log_dir "$APP_DIR")" remote-undeploy "$@"
 REMOTE="$1"; shift
 
 INSTALL_BASE=""
@@ -140,14 +141,46 @@ if [[ -f "$SYSTEM_SERVICE" ]]; then
     fi
 fi
 
-# 2. 移除啟動腳本（$BIN_DIR/$APP）
-LAUNCHER="${BIN_DIR}/${APP}"
-if [[ -f "$LAUNCHER" ]] || [[ -L "$LAUNCHER" ]]; then
-    rm -f "$LAUNCHER"
-    removed "已移除啟動腳本：$LAUNCHER"
+# 2. 移除啟動腳本與 .desktop 捷徑：依安裝標記 LAUNCHERS／DESKTOP 清單，只移除屬於本安裝者
+#    （與 _forge_lib.sh forge_file_owner 相同規則；舊版標記無清單時退回 $BIN_DIR/$APP）
+MARKER="$LIB_DIR/.forge-install"
+marker_get() {
+    if [[ -f "$MARKER" ]]; then
+        { grep "^$1=" "$MARKER" || true; } | tail -n 1 | cut -d= -f2-
+    fi
+}
+owned() {   # 屬於本安裝：forge-owner 標記 = LIB_DIR；舊版無標記者內容含 cd "LIB_DIR" 或 LIB_DIR/src/
+    local f="$1" tag
+    tag=$({ grep -m 1 -E '^(# forge-owner:|X-Forge-Owner=)' "$f" 2>/dev/null || true; } \
+          | sed -E 's/^(# forge-owner:|X-Forge-Owner=)[[:space:]]*//')
+    if [[ -n "$tag" ]]; then
+        [[ "$tag" == "$LIB_DIR" ]]
+    else
+        grep -qF -e "cd \"$LIB_DIR\"" -e "$LIB_DIR/src/" "$f" 2>/dev/null
+    fi
+}
+remove_owned() {
+    local f="$1"
+    if [[ ! -e "$f" && ! -L "$f" ]]; then
+        return 0
+    elif owned "$f"; then
+        rm -f "$f"
+        removed "已移除：$f"
+    else
+        warn "略過（不屬於本安裝）：$f"
+    fi
+}
+if [[ -f "$MARKER" ]] && grep -q '^LAUNCHERS=' "$MARKER"; then
+    NAMES=$(marker_get LAUNCHERS)
 else
-    info "啟動腳本不存在，略過：$LAUNCHER"
+    NAMES="$APP"
 fi
+for name in $NAMES; do
+    remove_owned "${BIN_DIR}/${name}"
+done
+for name in $(marker_get DESKTOP); do
+    remove_owned "$HOME/.local/share/applications/${name}.desktop"
+done
 
 # 3. 移除 App 目錄（含 venv / src）
 if [[ -d "$LIB_DIR" ]]; then
